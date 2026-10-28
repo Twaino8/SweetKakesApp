@@ -113,6 +113,7 @@ export function More() {
   const links = [
     { to: '/recipes', label: 'Recipes', icon: 'recipes' },
     { to: '/costing', label: 'Costing', icon: 'costing' },
+    { to: '/convert', label: 'Convert', icon: 'convert' },
     { to: '/customers', label: 'Customers', icon: 'customers' },
     { to: '/settings', label: 'Settings', icon: 'settings' },
   ]

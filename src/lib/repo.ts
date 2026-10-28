@@ -55,6 +55,7 @@ export const DEFAULT_SETTINGS: Omit<Settings, 'id' | 'updated_at' | 'deleted'> =
   gas_cylinder_price: 5500,
   gas_cylinder_lb: 30,
   gas_lb_per_hour: 0.4,
+  custom_conversions: [],
 }
 
 export async function currentUserId() {

@@ -55,6 +55,7 @@ export interface Settings extends SyncRow {
   gas_cylinder_price: number
   gas_cylinder_lb: number
   gas_lb_per_hour: number
+  custom_conversions: { label: string; value: string }[]
 }
 
 export interface OverheadItem {

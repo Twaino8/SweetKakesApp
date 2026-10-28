@@ -10,6 +10,7 @@ const NAV = [
   { to: '/money', label: 'Money', icon: 'money' },
   { to: '/recipes', label: 'Recipes', icon: 'recipes' },
   { to: '/costing', label: 'Costing', icon: 'costing' },
+  { to: '/convert', label: 'Convert', icon: 'convert' },
   { to: '/customers', label: 'Customers', icon: 'customers' },
 ]
 

@@ -6,6 +6,7 @@ import { useSession } from './lib/hooks'
 import { ensureStarterData } from './lib/repo'
 import { startSyncLoop, syncNow } from './lib/sync'
 import { Calendar } from './pages/Calendar'
+import { Convert } from './pages/Convert'
 import { Costing, CostingEdit } from './pages/Costing'
 import { CustomerView, Customers, More } from './pages/Customers'
 import { Money } from './pages/Money'
@@ -64,6 +65,7 @@ export default function App() {
             <Route path="costing" element={<Costing />} />
             <Route path="costing/new" element={<CostingEdit />} />
             <Route path="costing/:id" element={<CostingEdit />} />
+            <Route path="convert" element={<Convert />} />
             <Route path="customers" element={<Customers />} />
             <Route path="customers/:id" element={<CustomerView />} />
             <Route path="settings" element={<Settings />} />
