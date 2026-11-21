@@ -1,0 +1,45 @@
+name: Keep database awake
+
+# Supabase pauses free projects after about a week without activity.
+# This pings the database every 3 days so the app never goes offline for that reason.
+on:
+  schedule:
+    - cron: '17 11 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping the database
+        run: |
+          code=$(curl -s -o response.txt -w '%{http_code}' -X POST \
+            'https://jjfahgpuyujrgnfhjcrp.supabase.co/rest/v1/rpc/keep_alive_ping' \
+            -H 'apikey: sb_publishable_FJe0_bkdmVRgPS83dfCnzQ_ZcBAJs-9' \
+            -H 'Content-Type: application/json' -d '{}')
+          echo "HTTP $code: $(cat response.txt)"
+          if [ "$code" != "200" ]; then
+            echo "::error::The database did not answer. It may be paused: restore it in the Supabase dashboard."
+            exit 1
+          fi
+
+      # GitHub turns off scheduled workflows in repositories with no commits for 60 days.
+      # Commit a tiny change when the repo has been quiet for 50 days, so this job keeps running.
+      - uses: actions/checkout@v4
+      - name: Keep this schedule switched on
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $(( (now - last) / 86400 )) -ge 50 ]; then
+            date -u +%Y-%m-%dT%H:%M:%SZ > .keepalive
+            git config user.name "keep-alive"
+            git config user.email "keep-alive@users.noreply.github.com"
+            git add .keepalive
+            git commit -m "Keep scheduled database ping active"
+            git push
+          else
+            echo "Repository active recently; nothing to do."
+          fi
