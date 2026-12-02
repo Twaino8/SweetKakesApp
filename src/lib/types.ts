@@ -120,7 +120,9 @@ export interface Order extends SyncRow {
   handover: Handover
   delivery_address: string | null
   delivery_fee: number
+  /** Total for the items (sum of each item's unit_price × quantity). */
   price: number
+  /** 0 means no deposit is required for this order. */
   deposit_pct: number
   notes: string | null
 }
@@ -133,6 +135,8 @@ export interface OrderItem extends SyncRow {
   quantity: number
   notes: string | null
   work_minutes: number
+  /** Price for one piece; the line costs unit_price × quantity. Null on items saved before per-item pricing. */
+  unit_price?: number | null
 }
 
 export interface Payment extends SyncRow {

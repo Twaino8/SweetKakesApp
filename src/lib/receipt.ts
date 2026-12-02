@@ -1,6 +1,6 @@
 import { dayLabel, jmd, timeOf } from './format'
 import type { OrderView } from './hooks'
-import { summarize } from './repo'
+import { lineTotal, summarize } from './repo'
 import type { Settings } from './types'
 
 const BASE = import.meta.env.BASE_URL
@@ -21,10 +21,11 @@ export async function receiptImage(v: OrderView, settings: Settings): Promise<Bl
   const lines: [string, string, 'normal' | 'bold' | 'muted'][] = []
   for (const it of v.items) {
     const name = `${it.name}${it.size ? ` ${it.size}` : ''}${it.quantity > 1 ? ` × ${it.quantity}` : ''}`
-    lines.push([name, '', 'normal'])
+    lines.push([name, it.unit_price ? jmd(lineTotal(it)) : '', 'normal'])
+    if (it.unit_price && it.quantity > 1) lines.push([`   ${jmd(it.unit_price)} each`, '', 'muted'])
     if (it.notes) lines.push([`   ${it.notes}`, '', 'muted'])
   }
-  lines.push(['Items', jmd(v.order.price), 'normal'])
+  if (v.items.length > 1 || !v.items.some((i) => i.unit_price)) lines.push(['Items', jmd(v.order.price), 'normal'])
   if (s.gct) lines.push([`GCT ${settings.gct_pct}%`, jmd(s.gct), 'normal'])
   if (v.order.delivery_fee) lines.push(['Delivery', jmd(v.order.delivery_fee), 'normal'])
   lines.push(['Total', jmd(s.total), 'bold'])
@@ -33,7 +34,8 @@ export async function receiptImage(v: OrderView, settings: Settings): Promise<Bl
   }
   lines.push([s.balance ? 'Balance due' : 'Paid in full', s.balance ? jmd(s.balance) : '✓', 'bold'])
 
-  const H = 560 + lines.length * 46 + (settings.phone ? 34 : 0) + (settings.bank_name || settings.bank_account_name ? 34 : 0) + (settings.deposit_note ? 34 : 0) + 110
+  const showNote = Boolean(settings.deposit_note) && s.depositRequired
+  const H = 560 + lines.length * 46 + (settings.phone ? 34 : 0) + (settings.bank_name || settings.bank_account_name ? 34 : 0) + (showNote ? 34 : 0) + 110
   const c = document.createElement('canvas')
   c.width = W
   c.height = H
@@ -99,7 +101,7 @@ export async function receiptImage(v: OrderView, settings: Settings): Promise<Bl
     g.fillText(settings.phone, W / 2, y)
     y += 34
   }
-  if (settings.deposit_note) {
+  if (showNote) {
     g.font = '600 22px "DM Sans", sans-serif'
     g.fillStyle = '#9e1742'
     g.fillText(settings.deposit_note, W / 2, y)
@@ -139,19 +141,21 @@ export function whatsappNumber(phone: string | null | undefined) {
 
 export function orderSummaryText(v: OrderView, settings: Settings) {
   const s = summarize(v.order, v.items, v.payments, settings)
-  const items = v.items.map((i) => `• ${i.name}${i.size ? ` ${i.size}` : ''}${i.quantity > 1 ? ` × ${i.quantity}` : ''}${i.notes ? ` (${i.notes})` : ''}`)
+  const items = v.items.map(
+    (i) => `• ${i.name}${i.size ? ` ${i.size}` : ''}${i.quantity > 1 ? ` × ${i.quantity}` : ''}${i.notes ? ` (${i.notes})` : ''}${i.unit_price ? ` — ${jmd(lineTotal(i))}` : ''}`,
+  )
   const when = `${dayLabel(v.order.due_at)} at ${timeOf(v.order.due_at)}`
   const lines = [
     `Hi ${v.customer?.name?.split(' ')[0] ?? ''}! Your ${settings.business_name} order ${v.order.order_no}:`,
     ...items,
     `${v.order.handover === 'pickup' ? 'Pickup' : 'Delivery'}: ${when}`,
     `Total: ${jmd(s.total)}`,
-    s.paid ? `Paid: ${jmd(s.paid)}` : `Deposit to confirm (${v.order.deposit_pct ?? settings.deposit_pct}%): ${jmd(s.depositDue)}`,
+    s.paid ? `Paid: ${jmd(s.paid)}` : s.depositRequired ? `Deposit to confirm (${v.order.deposit_pct}%): ${jmd(s.depositDue)}` : '',
     s.balance ? `Balance: ${jmd(s.balance)}` : 'Paid in full — thank you!',
-  ]
+  ].filter(Boolean)
   if (s.balance && (settings.bank_name || settings.bank_account_name)) {
     lines.push(`Bank transfer: ${[settings.bank_name, settings.bank_account_name].filter(Boolean).join(', ')}`)
   }
-  if (settings.deposit_note) lines.push(settings.deposit_note)
+  if (settings.deposit_note && s.depositRequired) lines.push(settings.deposit_note)
   return lines.join('\n')
 }

@@ -7,10 +7,21 @@ import { db } from '../lib/db'
 import { dayKey, fromLocalInput, hours, jmd, toLocalInput } from '../lib/format'
 import { useCostings, useIngredients, useSettings } from '../lib/hooks'
 import { costIt, roundPrice } from '../lib/costing'
-import { loadOrderBundle, newOrderNo, save, summarize, uid } from '../lib/repo'
-import type { Customer, Handover, Order, OrderItem, Product } from '../lib/types'
+import { lineTotal, loadOrderBundle, newOrderNo, save, summarize, uid } from '../lib/repo'
+import type { Costing, Customer, Handover, Order, OrderItem, Product } from '../lib/types'
 
-type Draft = Pick<OrderItem, 'id' | 'product_id' | 'name' | 'size' | 'quantity' | 'notes' | 'work_minutes'>
+type Draft = Pick<OrderItem, 'id' | 'product_id' | 'name' | 'size' | 'quantity' | 'notes' | 'work_minutes'> & {
+  /** The price-each box as typed, so decimals and blanks survive while editing. */
+  priceText: string
+}
+
+const toNum = (t: string) => Number(t.replace(/[^0-9.]/g, '')) || 0
+
+/** The costing that matches an item: same product, preferring the same size. */
+function costingFor(costings: Costing[], it: Pick<Draft, 'product_id' | 'size'>) {
+  const forProduct = costings.filter((c) => c.product_id && c.product_id === it.product_id)
+  return forProduct.find((x) => (x.size ?? '') === (it.size ?? '')) ?? (forProduct.length === 1 && !forProduct[0].size ? forProduct[0] : undefined)
+}
 
 function defaultDue(day?: string | null) {
   // The chosen calendar day, else tomorrow, at 2 pm Jamaica time
@@ -40,7 +51,7 @@ export function OrderForm() {
   const [handover, setHandover] = useState<Handover>('pickup')
   const [fee, setFee] = useState('0')
   const [address, setAddress] = useState('')
-  const [price, setPrice] = useState('')
+  const [depositOn, setDepositOn] = useState(true)
   const [notes, setNotes] = useState('')
   const [paySheet, setPaySheet] = useState<{ amount: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -52,12 +63,19 @@ export function OrderForm() {
       if (!b.order) return
       setExisting(b.order)
       setOriginalItems(b.items)
-      setItems(b.items.map(({ id, product_id, name, size, quantity, notes, work_minutes }) => ({ id, product_id, name, size, quantity, notes, work_minutes })))
+      const priced = b.items.some((i) => i.unit_price != null)
+      setItems(
+        b.items.map(({ id, product_id, name, size, quantity, notes, work_minutes, unit_price }, n) => {
+          // Orders saved before per-item pricing had one price for everything: put it on the first item
+          const each = priced ? unit_price : n === 0 && b.order!.price ? b.order!.price / Math.max(1, quantity) : null
+          return { id, product_id, name, size, quantity, notes, work_minutes, priceText: each ? String(Math.round(each * 100) / 100) : '' }
+        }),
+      )
       setDue(b.order.due_at)
       setHandover(b.order.handover)
       setFee(String(b.order.delivery_fee ?? 0))
       setAddress(b.order.delivery_address ?? '')
-      setPrice(b.order.price ? String(b.order.price) : '')
+      setDepositOn(Number(b.order.deposit_pct ?? 60) > 0)
       setNotes(b.order.notes ?? '')
       if (b.order.customer_id) setCustomer((await db.customers.get(b.order.customer_id)) ?? null)
       setLoaded(true)
@@ -76,7 +94,16 @@ export function OrderForm() {
   function addProduct(p: Product) {
     setItems((xs) => [
       ...xs,
-      { id: uid(), product_id: p.id, name: p.name, size: p.sizes[0] ?? null, quantity: /cupcake/i.test(p.name) ? 12 : 1, notes: null, work_minutes: (p.prep_minutes ?? 60) + (p.bake_minutes ?? 60) },
+      {
+        id: uid(),
+        product_id: p.id,
+        name: p.name,
+        size: p.sizes[0] ?? null,
+        quantity: /cupcake/i.test(p.name) ? 12 : 1,
+        notes: null,
+        work_minutes: (p.prep_minutes ?? 60) + (p.bake_minutes ?? 60),
+        priceText: p.base_price ? String(p.base_price) : '',
+      },
     ])
   }
   const upd = (i: number, ch: Partial<Draft>) => setItems((xs) => xs.map((x, j) => (j === i ? { ...x, ...ch } : x)))
@@ -99,32 +126,24 @@ export function OrderForm() {
     return mins
   }, [due, orderId, settings])
 
-  const priceNum = Number(price.replace(/[^0-9.]/g, '')) || 0
+  const lineOf = (it: Draft) => lineTotal({ unit_price: toNum(it.priceText), quantity: it.quantity })
+  const priceNum = items.reduce((t, it) => t + lineOf(it), 0)
   const feeNum = handover === 'pickup' ? 0 : Number(fee.replace(/[^0-9.]/g, '')) || 0
-  const draftOrder = { price: priceNum, delivery_fee: feeNum, deposit_pct: settings.deposit_pct } as Order
-  const sum = summarize(draftOrder, items as OrderItem[], [], settings)
+  const depositPct = depositOn ? (existing && existing.deposit_pct > 0 ? existing.deposit_pct : settings.deposit_pct) : 0
+  const draftOrder = { price: priceNum, delivery_fee: feeNum, deposit_pct: depositPct } as Order
+  const sum = summarize(draftOrder, items as unknown as OrderItem[], [], settings)
 
-  // Suggested price from her costing worksheets: match each item by product, preferring the same size
+  // Suggested price for each item from her costing worksheets
   const costings = useCostings()
   const ingredients = useIngredients()
-  const suggestion = (() => {
-    if (!costings || !ingredients || !items.length) return null
-    let price = 0
-    let cost = 0
-    const missing: string[] = []
-    for (const it of items) {
-      const forProduct = costings.filter((c) => c.product_id && c.product_id === it.product_id)
-      const c = forProduct.find((x) => (x.size ?? '') === (it.size ?? '')) ?? (forProduct.length === 1 && !forProduct[0].size ? forProduct[0] : undefined)
-      if (!c) {
-        missing.push(`${it.name}${it.size ? ` ${it.size}` : ''}`)
-        continue
-      }
-      const b = costIt(c, ingredients.byId, settings)
-      price += b.price * it.quantity
-      cost += b.cbp * it.quantity
-    }
-    return { price, cost, missing, any: price > 0 }
-  })()
+  const suggest = (it: Draft) => {
+    if (!costings || !ingredients) return null
+    const c = costingFor(costings, it)
+    if (!c) return null
+    const b = costIt(c, ingredients.byId, settings)
+    return { each: roundPrice(b.price), costEach: b.cbp }
+  }
+  const unpriced = items.filter((it) => !toNum(it.priceText)).length
   const capMin = (settings.day_hours || 8) * 60
   const free = capMin - (dayLoad ?? 0) - sum.workMinutes
 
@@ -132,6 +151,7 @@ export function OrderForm() {
     setError(null)
     if (!customer && !newCust?.name.trim()) return setError('Choose or add a customer.')
     if (!items.length) return setError('Add at least one item.')
+    if (confirm && unpriced) return setError(`Enter a price for ${unpriced === 1 ? 'the item that has none' : `the ${unpriced} items that have none`}.`)
     let customerId = customer?.id ?? null
     if (!customer && newCust) {
       const c = await save<Customer>('customers', { id: uid(), name: newCust.name.trim(), phone: newCust.phone.trim() || null, notes: null })
@@ -149,14 +169,17 @@ export function OrderForm() {
       delivery_address: handover === 'pickup' ? null : address.trim() || null,
       delivery_fee: feeNum,
       price: priceNum,
-      deposit_pct: existing?.deposit_pct ?? settings.deposit_pct,
+      deposit_pct: depositPct,
       notes: notes.trim() || null,
     })
-    for (const it of items) await save<OrderItem>('order_items', { ...it, order_id: orderId })
+    for (const { priceText, ...it } of items) {
+      const before = originalItems.find((o) => o.id === it.id)
+      await save<OrderItem>('order_items', { ...(before ?? {}), ...it, unit_price: toNum(priceText), order_id: orderId })
+    }
     for (const gone of originalItems.filter((o) => !items.some((i) => i.id === o.id))) {
       await save<OrderItem>('order_items', { ...gone, deleted: true })
     }
-    if (confirm && !editing) setPaySheet({ amount: sum.depositDue })
+    if (confirm && !editing && depositOn && sum.depositDue > 0) setPaySheet({ amount: sum.depositDue })
     else nav(`/orders/${orderId}`, { replace: true })
   }
 
@@ -252,6 +275,44 @@ export function OrderForm() {
                       </button>
                     </div>
                   </div>
+                  {(() => {
+                    const sg = suggest(it)
+                    const each = toNum(it.priceText)
+                    return (
+                      <div className="stack" style={{ gap: 6 }}>
+                        <div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <label className="small" htmlFor={`price-${it.id}`} style={{ fontWeight: 600 }}>
+                            Price{it.quantity > 1 ? ' each' : ''} (J$)
+                          </label>
+                          <input
+                            id={`price-${it.id}`}
+                            className="input"
+                            inputMode="decimal"
+                            placeholder="0"
+                            value={it.priceText}
+                            onChange={(e) => upd(i, { priceText: e.target.value })}
+                            style={{ width: 150, fontWeight: 700, fontSize: 19, borderColor: each ? undefined : 'var(--gold)', borderWidth: each ? undefined : 2 }}
+                          />
+                          {it.quantity > 1 && each > 0 && <span className="small muted">= {jmd(lineOf(it))}</span>}
+                        </div>
+                        {sg ? (
+                          <div className="row small" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <span>
+                              Suggested {jmd(sg.each)}{it.quantity > 1 ? ' each' : ''} <span className="muted">(costs {jmd(sg.costEach)})</span>
+                            </span>
+                            {each !== sg.each && (
+                              <button type="button" className="btn" style={{ minHeight: 40 }} onClick={() => upd(i, { priceText: String(sg.each) })}>
+                                Use
+                              </button>
+                            )}
+                            {each > 0 && each < sg.costEach && <span className="owing">{jmd(sg.costEach - each)} below cost</span>}
+                          </div>
+                        ) : (
+                          <span className="small muted">No costing for this{it.size ? ` size` : ''} yet.</span>
+                        )}
+                      </div>
+                    )
+                  })()}
                   <input className="input" placeholder="Flavour, topping, writing…" value={it.notes ?? ''} onChange={(e) => upd(i, { notes: e.target.value || null })} aria-label={`${it.name} notes`} />
                 </div>
               )
@@ -310,26 +371,32 @@ export function OrderForm() {
 
         <aside className="card price-panel stack" aria-label="Price">
           <h2 className="section-title">Price</h2>
-          <div className="field">
-            <label htmlFor="price">Your price for the items (J$)</label>
-            <input id="price" className="input" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} style={{ fontSize: 24, fontWeight: 700, borderColor: 'var(--gold)', borderWidth: 2 }} placeholder="0" />
-            {suggestion?.any ? (
-              <div className="small" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <span>
-                  Suggested from costing: <strong>{jmd(roundPrice(suggestion.price))}</strong> <span className="muted">(costs {jmd(suggestion.cost)})</span>
-                </span>
-                <button type="button" className="btn" style={{ minHeight: 44, alignSelf: 'flex-start' }} onClick={() => setPrice(String(roundPrice(suggestion.price)))}>
-                  Use suggested price
-                </button>
-                {priceNum > 0 && priceNum < suggestion.cost && <span className="owing">This price is {jmd(suggestion.cost - priceNum)} below cost.</span>}
-                {suggestion.missing.length > 0 && <span className="muted">No costing yet for: {suggestion.missing.join(', ')}</span>}
-              </div>
-            ) : items.length ? (
-              <span className="small muted">
-                No costing for {items.length > 1 ? 'these items' : 'this item'} yet. <Link to="/costing/new">Create one</Link> to get a suggested price.
-              </span>
-            ) : null}
-          </div>
+          {items.length ? (
+            <div className="stack" style={{ gap: 6 }}>
+              {items.map((it) => (
+                <div key={it.id} className="kv">
+                  <span className="muted">
+                    {it.name}
+                    {it.size ? ` ${it.size}` : ''}
+                    {it.quantity > 1 ? ` × ${it.quantity}` : ''}
+                  </span>
+                  <span>{toNum(it.priceText) ? jmd(lineOf(it)) : '—'}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className="small muted">Add items to price the order.</span>
+          )}
+          {costings && ingredients && items.some((it) => suggest(it) && toNum(it.priceText) !== suggest(it)!.each) && (
+            <button
+              type="button"
+              className="btn"
+              style={{ minHeight: 44, alignSelf: 'flex-start' }}
+              onClick={() => setItems((xs) => xs.map((x) => { const sg = suggest(x); return sg ? { ...x, priceText: String(sg.each) } : x }))}
+            >
+              Use all suggested prices
+            </button>
+          )}
           <div className="total-box">
             {sum.gct > 0 && (
               <div className="kv">
@@ -347,11 +414,21 @@ export function OrderForm() {
               <span>Order total</span>
               <span>{jmd(sum.total)}</span>
             </div>
-            <div className="kv" style={{ color: '#8e1239', fontWeight: 600 }}>
-              <span>{settings.deposit_pct}% deposit</span>
-              <span>{jmd(sum.depositDue)}</span>
-            </div>
-            {settings.deposit_note && <div className="small muted" style={{ marginTop: 6 }}>{settings.deposit_note}</div>}
+            <label className="kv" style={{ cursor: 'pointer', marginTop: 8, alignItems: 'center' }}>
+              <span style={{ fontWeight: 600 }}>Require a deposit</span>
+              <input type="checkbox" checked={depositOn} onChange={(e) => setDepositOn(e.target.checked)} style={{ width: 26, height: 26, accentColor: 'var(--raspberry)' }} />
+            </label>
+            {depositOn ? (
+              <>
+                <div className="kv" style={{ color: '#8e1239', fontWeight: 600 }}>
+                  <span>{depositPct}% deposit</span>
+                  <span>{jmd(sum.depositDue)}</span>
+                </div>
+                {settings.deposit_note && <div className="small muted" style={{ marginTop: 6 }}>{settings.deposit_note}</div>}
+              </>
+            ) : (
+              <div className="small muted">No deposit on this order. The full total is due on {handover === 'pickup' ? 'pickup' : 'delivery'}.</div>
+            )}
           </div>
           {error && <p className="error" style={{ margin: 0 }}>{error}</p>}
           {editing ? (
@@ -361,7 +438,7 @@ export function OrderForm() {
           ) : (
             <>
               <button className="btn btn-primary btn-big btn-block" onClick={() => void persist(true)}>
-                Confirm + log deposit
+                {depositOn ? 'Confirm + log deposit' : 'Confirm order'}
               </button>
               <button className="btn btn-block" onClick={() => void persist(false)}>
                 Save as enquiry

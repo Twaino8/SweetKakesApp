@@ -7,7 +7,7 @@ import { useToast } from '../components/Toast'
 import { dayKey, dayLabel, jmd, relDay, timeOf } from '../lib/format'
 import { orderTitle, useOrderViews, useSettings, type OrderView } from '../lib/hooks'
 import { orderSummaryText, shareReceipt, whatsappNumber } from '../lib/receipt'
-import { addPhoto, patch, photoUrl, summarize } from '../lib/repo'
+import { addPhoto, patch, photoUrl, summarize, lineTotal } from '../lib/repo'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../lib/db'
 import { STATUS_FLOW, STATUS_LABEL, type Order, type Payment } from '../lib/types'
@@ -193,11 +193,15 @@ function OrderDetail({ v }: { v: OrderView }) {
           <h3 className="label-caps">Details</h3>
           {v.items.map((it) => (
             <div key={it.id}>
-              <div style={{ fontWeight: 600, fontSize: 18 }}>
-                {it.name}
-                {it.size ? ` ${it.size}` : ''}
-                {it.quantity > 1 ? ` × ${it.quantity}` : ''}
+              <div className="kv" style={{ fontWeight: 600, fontSize: 18 }}>
+                <span>
+                  {it.name}
+                  {it.size ? ` ${it.size}` : ''}
+                  {it.quantity > 1 ? ` × ${it.quantity}` : ''}
+                </span>
+                {it.unit_price ? <span>{jmd(lineTotal(it))}</span> : null}
               </div>
+              {it.unit_price && it.quantity > 1 ? <div className="small muted">{jmd(it.unit_price)} each</div> : null}
               {it.notes && <div className="muted">{it.notes}</div>}
             </div>
           ))}
@@ -239,8 +243,8 @@ function OrderDetail({ v }: { v: OrderView }) {
           {s.total > 0 &&
             (s.balance > 0 ? (
               <div className="owing-box">
-                <span>{s.paid ? 'Balance owing' : `Deposit due (${o.deposit_pct}%)`}</span>
-                <span style={{ fontSize: 22 }}>{jmd(s.paid ? s.balance : s.depositDue)}</span>
+                <span>{s.paid || !s.depositRequired ? 'Balance owing' : `Deposit due (${o.deposit_pct}%)`}</span>
+                <span style={{ fontSize: 22 }}>{jmd(s.paid || !s.depositRequired ? s.balance : s.depositDue)}</span>
               </div>
             ) : (
               <div className="paid-box">
@@ -248,9 +252,10 @@ function OrderDetail({ v }: { v: OrderView }) {
                 <span>✓</span>
               </div>
             ))}
+          {s.total > 0 && s.balance > 0 && !s.depositRequired && !s.paid && <div className="small muted">No deposit required on this order.</div>}
           {s.balance > 0 && (
-            <button className="btn btn-primary btn-big btn-block" onClick={() => setSheet(s.paid ? 'balance' : 'deposit')}>
-              {s.paid ? 'Log balance payment' : 'Log deposit'}
+            <button className="btn btn-primary btn-big btn-block" onClick={() => setSheet(s.paid || !s.depositRequired ? 'balance' : 'deposit')}>
+              {s.paid ? 'Log balance payment' : s.depositRequired ? 'Log deposit' : 'Log payment'}
             </button>
           )}
           <button className="btn btn-block" onClick={() => void shareReceipt(v, settings)}>

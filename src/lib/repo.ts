@@ -120,7 +120,14 @@ export interface OrderSummary {
   paid: number
   balance: number
   depositDue: number
+  /** False when the order was saved with no deposit required. */
+  depositRequired: boolean
   workMinutes: number
+}
+
+/** One item line's total. */
+export function lineTotal(i: Pick<OrderItem, 'unit_price' | 'quantity'>) {
+  return Math.round(Number(i.unit_price || 0) * Math.max(1, Number(i.quantity || 1)) * 100) / 100
 }
 
 export function summarize(order: Order, items: OrderItem[], payments: Payment[], settings?: Settings): OrderSummary {
@@ -128,9 +135,10 @@ export function summarize(order: Order, items: OrderItem[], payments: Payment[],
   const gct = settings?.gct_enabled ? Math.round((order.price * (settings.gct_pct ?? 0)) / 100) : 0
   const total = (order.price || 0) + gct + (order.delivery_fee || 0)
   const paid = payments.filter(live).reduce((s, p) => s + Number(p.amount || 0), 0)
-  const depositDue = Math.round((total * (order.deposit_pct ?? 60)) / 100)
+  const depositPct = Number(order.deposit_pct ?? 60)
+  const depositDue = Math.round((total * depositPct) / 100)
   const workMinutes = items.filter(live).reduce((s, i) => s + (i.work_minutes || 0) * Math.max(1, itemsWorkUnits(i)), 0)
-  return { total, gct, paid, balance: Math.max(0, total - paid), depositDue, workMinutes }
+  return { total, gct, paid, balance: Math.max(0, total - paid), depositDue, depositRequired: depositPct > 0, workMinutes }
 }
 
 /** Work units: each item line is one bake (about 1 hr prep + 1 hr bake), whatever the quantity. */

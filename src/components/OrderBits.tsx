@@ -32,7 +32,7 @@ export function MoneyLine({ v, settings }: { v: OrderView; settings: Settings })
   const s = summarize(v.order, v.items, v.payments, settings)
   if (s.total === 0) return <span className="muted">No price yet</span>
   if (s.balance === 0) return <span className="paid">Paid in full</span>
-  if (s.paid === 0) return <span className="owing">Deposit {jmd(s.depositDue)} due</span>
+  if (s.paid === 0 && s.depositRequired) return <span className="owing">Deposit {jmd(s.depositDue)} due</span>
   return <span className="owing">{jmd(s.balance)} owing</span>
 }
 
